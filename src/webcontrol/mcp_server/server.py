@@ -290,4 +290,38 @@ def create_mcp_server(get_service: callable) -> FastMCP:
         service: WebControlService = get_service()
         return service.get_session_stats(session_id)
 
+    @mcp.tool()
+    async def vault_login(session_id: str, credential_hint: str | None = None) -> dict:
+        """Log in to the site currently open in this session, using a locally stored credential.
+
+        Navigate to the login page first, then call this. You do NOT pass a URL, a username,
+        or a password: the vault selects the credential itself, from the URL the browser is
+        actually on.
+
+        No credential is ever returned to you. The vault gives WebControl single-use handles,
+        which are redeemed and typed straight into the page. You will not see the username or
+        the password, and you do not need to.
+
+        Returns `outcome`:
+          - success           logged in.
+          - mfa_required      the site wants a second factor the vault could not supply.
+          - failed            the site rejected the credentials.
+          - no_credential     nothing is stored for this site.
+          - ambiguous         several accounts match this site. `choices` lists their labels;
+                              call again with credential_hint set to the one you want.
+          - pending_approval  a human must approve this in the vault's web interface. `approval`
+                              carries the URL to open.
+          - not_a_login       this page is not a login form.
+          - unsafe_session    this session has executed JavaScript, so it cannot be trusted
+                              with a secret — page scripts could capture it as it is typed.
+                              Open a fresh session and log in there.
+
+        After a login, the session is "vault-tainted": execute_js, get_html, extract,
+        screenshot and get_accessibility_tree are refused on it, because each would hand the
+        password straight back. Use get_page_content instead — it redacts secret values.
+        """
+        service: WebControlService = get_service()
+        result = await service.vault_login(session_id, credential_hint)
+        return result.model_dump(mode="json")
+
     return mcp

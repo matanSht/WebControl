@@ -18,6 +18,15 @@ INTERACTIVE_SELECTOR = (
 )
 
 
+def _field_key(name: str, field_id: str) -> str:
+    """A stable identity for a form field across re-parses.
+
+    Refs are regenerated on every parse, so they cannot carry taint from one page snapshot
+    to the next. The name/id pair survives.
+    """
+    return f"{name}|{field_id}"
+
+
 class PageParser:
     def __init__(self, settings: Settings):
         self._settings = settings
@@ -28,8 +37,8 @@ class PageParser:
             ref_counter = _RefCounter()
             ref_map: dict[str, Locator] = {}
 
-            elements = await self._extract_interactive_elements(page, ref_counter, ref_map)
-            forms = await self._extract_forms(page, ref_counter, ref_map)
+            elements = await self._extract_interactive_elements(page, ref_counter, ref_map, session)
+            forms = await self._extract_forms(page, ref_counter, ref_map, session)
             links = await self._extract_links(page, ref_counter, ref_map)
             text_content = await self._extract_text(page)
             title = await page.title()
@@ -60,6 +69,7 @@ class PageParser:
         page: Page,
         counter: "_RefCounter",
         ref_map: dict[str, Locator],
+        session: BrowserSession,
     ) -> list[PageElement]:
         elements: list[PageElement] = []
         locators = page.locator(INTERACTIVE_SELECTOR)
@@ -85,6 +95,8 @@ class PageParser:
                         type: e.getAttribute('type') || '',
                         href: e.getAttribute('href') || '',
                         value: e.value || '',
+                        nameAttr: e.getAttribute('name') || '',
+                        id: e.id || '',
                         disabled: e.disabled || false,
                         checked: e.checked,
                     })"""
@@ -103,7 +115,9 @@ class PageParser:
                     attrs["href"] = info["href"][:200]
                 if info["type"]:
                     attrs["type"] = info["type"]
-                if info["value"]:
+                if info["value"] and not self._is_secret(
+                    session, info["type"], info["nameAttr"], info["id"]
+                ):
                     attrs["value"] = info["value"][:100]
                 if info["disabled"]:
                     attrs["disabled"] = "true"
@@ -149,6 +163,7 @@ class PageParser:
         page: Page,
         counter: "_RefCounter",
         ref_map: dict[str, Locator],
+        session: BrowserSession,
     ) -> list[FormField]:
         fields: list[FormField] = []
         field_locators = page.locator("input, select, textarea")
@@ -175,6 +190,8 @@ class PageParser:
                             tag,
                             type: e.getAttribute('type') || (tag === 'select' ? 'select' : 'text'),
                             name: e.getAttribute('name') || '',
+                            id: e.id || '',
+                            autocomplete: e.getAttribute('autocomplete') || '',
                             label,
                             value: tag !== 'select' ? (e.value || '') : '',
                             required: e.required || false,
@@ -187,20 +204,51 @@ class PageParser:
                 ref = counter.next()
                 ref_map[ref] = el
 
+                value = info["value"]
+                redacted = bool(value) and self._is_secret(
+                    session, info["type"], info["name"], info["id"]
+                )
+
                 fields.append(FormField(
                     ref=ref,
                     field_type=info["type"],
                     name=info["name"],
                     label=info["label"],
-                    value=info["value"],
+                    value="" if redacted else value,
                     options=info["options"],
                     required=info["required"],
                     placeholder=info["placeholder"],
+                    autocomplete=info["autocomplete"],
+                    redacted=redacted,
                 ))
             except Exception:
                 continue
 
         return fields
+
+    def _is_secret(
+        self, session: BrowserSession, field_type: str, name: str, field_id: str
+    ) -> bool:
+        """Should this field's value be withheld from the caller?
+
+        Before this existed, `e.value` was read straight off the DOM and returned in every
+        PageContent — so any password typed into a page, by the vault or by the agent
+        itself, came back in plaintext in the very next response. Since the caller is
+        typically a *cloud* LLM, that shipped the password to a third party.
+
+        Two independent triggers, because either alone is insufficient:
+
+          - `type == "password"` catches the ordinary case, including passwords the agent
+            typed itself without the vault involved.
+          - the session's taint set catches fields the vault filled. This is what survives
+            a "show password" eye toggle, which flips the input to type=text and would
+            otherwise silently un-redact the secret.
+        """
+        if not self._settings.redact_password_values:
+            return False
+        if field_type.lower() == "password":
+            return True
+        return _field_key(name, field_id) in session.tainted_keys
 
     async def _extract_links(
         self,

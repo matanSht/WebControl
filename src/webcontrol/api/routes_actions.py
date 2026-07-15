@@ -13,6 +13,7 @@ from webcontrol.models.actions import (
     SubmitRequest,
 )
 from webcontrol.models.page import PageContent
+from webcontrol.models.vault import VaultLoginRequest, VaultLoginResult
 from webcontrol.models.responses import (
     AccessibilityResult,
     ActionResult,
@@ -146,3 +147,18 @@ async def screenshot(
     service: WebControlService = Depends(get_service),
 ) -> ScreenshotResult:
     return await service.screenshot(session_id)
+
+
+@router.post("/vault-login", response_model=VaultLoginResult)
+async def vault_login(
+    session_id: str,
+    req: VaultLoginRequest,
+    service: WebControlService = Depends(get_service),
+) -> VaultLoginResult:
+    """Log in using a stored credential. No password is ever returned in the response.
+
+    Note there is deliberately no `url` parameter: the vault selects the credential from
+    the URL the browser is actually on. Letting the caller name the site would let the
+    caller choose whose password it gets.
+    """
+    return await service.vault_login(session_id, req.credential_hint)

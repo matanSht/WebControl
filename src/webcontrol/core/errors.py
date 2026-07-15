@@ -58,3 +58,44 @@ class SearchNotConfiguredError(WebControlError):
         super().__init__(
             "Search tier is not configured. Set WC_SEARCH_TIER_ENABLED=true and WC_SEARCH_API_KEY."
         )
+
+
+class VaultError(WebControlError):
+    """Something went wrong talking to VaultAgent. Never carries the client token."""
+
+
+class VaultNotConfiguredError(VaultError):
+    pass
+
+
+class VaultDeniedError(VaultError):
+    """The vault refused: locked, expired handle, wrong origin, or unapproved device."""
+
+
+class VaultUnsafeSessionError(VaultError):
+    """This browser session cannot be trusted with a secret.
+
+    Raised when a session has called execute_js, which lets the agent install an input
+    listener that copies whatever is typed into somewhere it can read back
+    (`document.title`, a hidden field, the URL hash). No amount of redaction downstream
+    can undo that, so the only safe answer is to refuse the login on this session.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This session has executed JavaScript, so it cannot be trusted to receive a "
+            "credential — page scripts could capture it as it is typed. Create a fresh "
+            "session and log in there."
+        )
+
+
+class VaultTaintedSessionError(VaultError):
+    """A read that would expose a secret the vault typed into this page."""
+
+    def __init__(self, action: str) -> None:
+        super().__init__(
+            f"'{action}' is not permitted on a session the vault has filled a credential "
+            f"into: it would return the DOM, which contains the secret in plaintext. Use "
+            f"get_page_content() instead — it redacts."
+        )
+        self.action = action

@@ -3,11 +3,13 @@ from datetime import UTC, datetime, timezone
 from webcontrol.config import Settings
 from webcontrol.core.action_executor import ActionExecutor
 from webcontrol.core.browser_manager import BrowserManager
-from webcontrol.core.errors import SearchNotConfiguredError
+from webcontrol.core.errors import SearchNotConfiguredError, VaultNotConfiguredError
 from webcontrol.core.navigation_escalation import NavigationEscalator
 from webcontrol.core.page_parser import PageParser
 from webcontrol.core.search_tier import SearchTier
 from webcontrol.core.session_manager import SessionManager
+from webcontrol.core.vault_login import VaultLogin
+from webcontrol.core.vault_tier import VaultClient, VaultProvider
 from webcontrol.models.actions import (
     ClickRequest,
     ExecuteJsRequest,
@@ -30,6 +32,7 @@ from webcontrol.models.responses import (
 )
 from webcontrol.models.search import SearchRequest, SearchResult
 from webcontrol.models.session import SessionCreate, SessionInfo
+from webcontrol.models.vault import VaultLoginResult
 
 
 class WebControlService:
@@ -46,6 +49,14 @@ class WebControlService:
         self._escalator = NavigationEscalator(
             self._executor, self._session_manager, settings, self._search_tier
         )
+        # Built eagerly, like the search tier, so missing credentials fail at startup
+        # rather than in the middle of somebody's login.
+        self._vault: VaultProvider | None = (
+            VaultClient(settings) if settings.vault_enabled else None
+        )
+        self._vault_login = (
+            VaultLogin(self._vault, self._parser, settings) if self._vault else None
+        )
 
     async def startup(self) -> None:
         await self._browser_manager.startup()
@@ -57,6 +68,26 @@ class WebControlService:
         await self._browser_manager.shutdown()
         if self._search_tier is not None:
             await self._search_tier.aclose()
+        if self._vault is not None:
+            await self._vault.aclose()
+
+    async def vault_login(
+        self, session_id: str, credential_hint: str | None = None
+    ) -> VaultLoginResult:
+        """Log in using a stored credential. No password is ever returned to the caller.
+
+        The session lock is held for the whole login: nothing else may touch this browser
+        while a credential is being typed into it.
+        """
+        if self._vault_login is None:
+            raise VaultNotConfiguredError(
+                "the credential vault is not enabled. Set WC_VAULT_ENABLED=true and "
+                "configure WC_VAULT_CLIENT_ID / WC_VAULT_CLIENT_TOKEN."
+            )
+        session = self._session_manager.get_session(session_id)
+        async with session.lock:
+            self._session_manager.touch_session(session)
+            return await self._vault_login.run(session, credential_hint)
 
     async def search(self, req: SearchRequest) -> SearchResult:
         if self._search_tier is None:

@@ -5,7 +5,13 @@ from datetime import UTC, datetime
 from playwright.async_api import Error as PlaywrightError
 
 from webcontrol.config import Settings
-from webcontrol.core.errors import ActionError, ElementNotFoundError, NavigationError
+from webcontrol.core.errors import (
+    ActionError,
+    ElementNotFoundError,
+    NavigationError,
+    VaultTaintedSessionError,
+)
+from webcontrol.core.navigation_guard import check_navigation
 from webcontrol.core.page_parser import PageParser
 from webcontrol.core.page_settle import SettleOptions, settle_page
 from webcontrol.core.retry import with_retry
@@ -69,7 +75,19 @@ class ActionExecutor:
         content = await self._parser.parse(session)
         return status, content
 
+    def _guard_tainted(self, session: BrowserSession, action: str) -> None:
+        """Refuse reads that would hand back a secret the vault typed into this page.
+
+        get_html, get_accessibility_tree, extract and screenshot all return the DOM in one
+        form or another, and the DOM holds the password in plaintext. Playwright's ARIA
+        snapshot even renders textbox values outright. get_page_content stays available —
+        it redacts — so the agent can still see the page and keep working after logging in.
+        """
+        if session.vault_tainted and self._settings.vault_taint_mode == "strict":
+            raise VaultTaintedSessionError(action)
+
     async def navigate(self, session: BrowserSession, req: NavigateRequest) -> ActionResult:
+        check_navigation(req.url, self._settings)
         with Timer() as t:
             try:
                 status, content = await self.attempt_navigate(session, req.url, req.wait_until)
@@ -175,6 +193,16 @@ class ActionExecutor:
         return ActionResult(success=True, page_content=content)
 
     async def execute_js(self, session: BrowserSession, req: ExecuteJsRequest) -> ActionResult:
+        # The rule is symmetric, because a secret can be stolen from either side of the fill:
+        #   - after:  script in the page can read the password straight out of the DOM.
+        #   - before: script can install `addEventListener('input', ...)` and capture it as
+        #             it is typed, exporting it via document.title or the URL hash, past
+        #             every redaction downstream.
+        # So a tainted session may not run JS, and (in vault_login) a session that has run
+        # JS may not be given a secret. `js_executed` is what enforces the second half.
+        self._guard_tainted(session, "execute_js")
+        session.js_executed = True
+
         with Timer() as t:
             try:
                 await session.page.evaluate(req.script, req.args if req.args else None)
@@ -202,6 +230,7 @@ class ActionExecutor:
         return content
 
     async def extract(self, session: BrowserSession, req: ExtractRequest) -> ExtractResult:
+        self._guard_tainted(session, "extract")
         """Pull structured rows from the page via CSS selectors.
 
         Unlike the parsed PageContent (which truncates body text and caps element
@@ -261,6 +290,7 @@ class ActionExecutor:
     async def get_html(self, session: BrowserSession) -> HtmlResult:
         """Return the full rendered HTML — the full-fidelity fallback for when
         the curated PageContent misses something."""
+        self._guard_tainted(session, "get_html")
         with Timer() as t:
             try:
                 html = await session.page.content()
@@ -287,6 +317,7 @@ class ActionExecutor:
         )
 
     async def get_accessibility_tree(self, session: BrowserSession) -> AccessibilityResult:
+        self._guard_tainted(session, "get_accessibility_tree")
         """Return the page's ARIA snapshot — the real accessibility tree as YAML,
         a full-fidelity alternative view when the curated snapshot misses content."""
         with Timer() as t:
@@ -311,6 +342,7 @@ class ActionExecutor:
         )
 
     async def screenshot(self, session: BrowserSession) -> ScreenshotResult:
+        self._guard_tainted(session, "screenshot")
         with Timer() as t:
             try:
                 raw = await session.page.screenshot(type="png")

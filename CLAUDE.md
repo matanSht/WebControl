@@ -105,6 +105,11 @@ Domain exceptions in `core/errors.py` form a hierarchy under `WebControlError`. 
 | `BlockedError` | 409 |
 | `SearchNotConfiguredError` | 503 |
 | `SearchError` | 502 |
+| `VaultTaintedSessionError` | 409 |
+| `VaultUnsafeSessionError` | 409 |
+| `VaultDeniedError` | 403 |
+| `VaultNotConfiguredError` | 503 |
+| `VaultError` | 502 |
 
 MCP tools catch the same exceptions and return them as error content in the tool response.
 

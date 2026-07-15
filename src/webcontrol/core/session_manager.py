@@ -33,6 +33,26 @@ class BrowserSession:
     activity: SessionActivityLog = field(default_factory=SessionActivityLog)
     network: NetworkCapture = field(default_factory=NetworkCapture)
 
+    # --- vault taint tracking ---
+    #
+    # These three fields enforce a rule that runs in BOTH directions, because a secret can
+    # be stolen either before or after it is typed:
+    #
+    #   - `js_executed` is set the first time execute_js runs. vault_login refuses such a
+    #     session outright, because the agent could have installed
+    #     `addEventListener('input', e => document.title = e.target.value)` and be waiting
+    #     to read the password back out of the page title.
+    #   - `vault_tainted` is set once the vault has filled a secret. From then on
+    #     execute_js, get_html, get_accessibility_tree, extract and screenshot are refused,
+    #     since each is a way to read the DOM value straight back out.
+    #   - `tainted_keys` records exactly which fields the vault filled, so redaction can
+    #     key off *what we typed* rather than off `type == "password"`. A page with a
+    #     "show password" eye toggle flips the input to type=text, which would defeat
+    #     type-based redaction entirely.
+    js_executed: bool = False
+    vault_tainted: bool = False
+    tainted_keys: set[str] = field(default_factory=set)
+
 
 class SessionManager:
     def __init__(self, browser_manager: BrowserManager, settings: Settings):

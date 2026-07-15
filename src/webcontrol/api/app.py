@@ -20,6 +20,11 @@ from webcontrol.core.errors import (
     SearchError,
     SearchNotConfiguredError,
     SessionNotFoundError,
+    VaultDeniedError,
+    VaultError,
+    VaultNotConfiguredError,
+    VaultTaintedSessionError,
+    VaultUnsafeSessionError,
 )
 from webcontrol.core.service import WebControlService
 from webcontrol.logging import setup_logging
@@ -92,6 +97,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(SearchError)
     async def search_error_handler(request: Request, exc: SearchError):
+        return JSONResponse(status_code=502, content={"error": str(exc)})
+
+    @app.exception_handler(VaultTaintedSessionError)
+    async def vault_tainted_session_handler(request: Request, exc: VaultTaintedSessionError):
+        return JSONResponse(status_code=409, content={"error": str(exc)})
+
+    @app.exception_handler(VaultUnsafeSessionError)
+    async def vault_unsafe_session_handler(request: Request, exc: VaultUnsafeSessionError):
+        return JSONResponse(status_code=409, content={"error": str(exc)})
+
+    @app.exception_handler(VaultDeniedError)
+    async def vault_denied_handler(request: Request, exc: VaultDeniedError):
+        return JSONResponse(status_code=403, content={"error": str(exc)})
+
+    @app.exception_handler(VaultNotConfiguredError)
+    async def vault_not_configured_handler(request: Request, exc: VaultNotConfiguredError):
+        return JSONResponse(status_code=503, content={"error": str(exc)})
+
+    @app.exception_handler(VaultError)
+    async def vault_error_handler(request: Request, exc: VaultError):
         return JSONResponse(status_code=502, content={"error": str(exc)})
 
     return app

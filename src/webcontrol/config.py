@@ -20,6 +20,34 @@ class Settings(BaseSettings):
     # Auth (optional — empty means no auth required)
     api_key: str = ""
 
+    # --- Secret redaction ---
+    # Withhold the value of password fields (and of anything the vault filled) from
+    # PageContent. ON BY DEFAULT, AND INDEPENDENT OF THE VAULT: page_parser used to read
+    # `e.value` off every input unconditionally, so any password typed into a page came
+    # straight back in the next response — and the caller is typically a cloud LLM.
+    # Turning this off re-opens that leak. Don't.
+    redact_password_values: bool = True
+
+    # --- VaultAgent integration ---
+    # A local credential vault (http://127.0.0.1:7717). WebControl asks it what to type,
+    # receives single-use handles rather than passwords, and redeems each one over loopback
+    # at the moment of the fill. The agent never sees a credential.
+    vault_enabled: bool = False
+    vault_base_url: str = "http://127.0.0.1:7717"
+    vault_client_id: str = ""
+    vault_client_token: str = ""
+    vault_timeout_ms: int = 10000
+    vault_max_plan_rounds: int = 3
+
+    # In "strict" mode a session that the vault has typed a secret into may no longer be
+    # read back out via execute_js / get_html / get_accessibility_tree / extract /
+    # screenshot. Each of those returns the DOM, which contains the password.
+    vault_taint_mode: Literal["strict", "permissive"] = "strict"
+
+    # Refuse to navigate to private/loopback addresses. Without this the agent can simply
+    # point the browser at the vault's own web UI and screenshot it.
+    allow_private_navigation: bool = False
+
     # Proxy (optional — applied to all new browser contexts)
     proxy_server: str = ""
     proxy_username: str = ""
